@@ -5,6 +5,7 @@ import { getDistanceFromLatLonInMeters, GRACE_PERIOD_MINUTES, OFFICE_END_HOUR, O
 import { Timestamp } from "firebase-admin/firestore";
 import { format } from "date-fns";
 import { fromZonedTime, toZonedTime } from "date-fns-tz";
+import { getPayrollCycle } from "@/lib/payroll";
 
 const OFFICE_LAT = parseFloat(process.env.NEXT_PUBLIC_OFFICE_LAT || "0");
 const OFFICE_LNG = parseFloat(process.env.NEXT_PUBLIC_OFFICE_LNG || "0");
@@ -508,6 +509,153 @@ export async function deleteHoliday(idToken: string, dateId: string) {
         await adminDb.collection("holidays").doc(dateId).delete();
         return { success: true, message: "Holiday deleted" };
     } catch (error: any) {
+        return { success: false, error: error.message };
+    }
+}
+
+
+
+// ─── Leave Requests ───────────────────────────────────────────────────────────
+
+/**
+ * Employee submits a leave request.
+ * leaveType: "Paid Leave" | "WFH" | "Leave"
+ */
+export async function submitLeaveRequest(
+    idToken: string,
+    leaveDate: string,
+    leaveType: "Paid Leave" | "WFH" | "Leave",
+    reason: string
+) {
+    try {
+        const decodedToken = await adminAuth.verifyIdToken(idToken);
+        const uid = decodedToken.uid;
+
+        const userDoc = await adminDb.collection("users").doc(uid).get();
+        const userData = userDoc.data();
+        const name = userData?.name || decodedToken.name || "Employee";
+
+        if (!leaveDate || !reason.trim()) {
+            throw new Error("Leave date and reason are required.");
+        }
+
+        // Prevent duplicate request for the same date
+        const existing = await adminDb.collection("leaveRequests")
+            .where("uid", "==", uid)
+            .where("leaveDate", "==", leaveDate)
+            .get();
+        if (!existing.empty) {
+            throw new Error("You have already submitted a leave request for this date.");
+        }
+
+        const now = new Date();
+        await adminDb.collection("leaveRequests").add({
+            uid,
+            name,
+            leaveDate,
+            requestedLeaveType: leaveType,
+            approvedLeaveType: null,
+            reason: reason.trim(),
+            status: "Pending",
+            requestedAt: Timestamp.fromDate(now),
+            reviewedAt: null,
+            reviewedBy: null,
+            conversionNote: null,
+        });
+
+        return { success: true, message: "Leave request submitted." };
+    } catch (error: any) {
+        console.error("Submit Leave Error:", error);
+        return { success: false, error: error.message };
+    }
+}
+
+/**
+ * Admin approves or rejects a leave request.
+ * On approval, validates the 1 PL / 1 WFH policy for the payroll cycle.
+ * Excess PL or WFH is auto-converted to LWP with a conversionNote.
+ */
+export async function reviewLeaveRequest(
+    idToken: string,
+    requestId: string,
+    decision: "Approved" | "Rejected"
+) {
+    try {
+        // 1. Verify Admin
+        const decodedToken = await adminAuth.verifyIdToken(idToken);
+        const adminUid = decodedToken.uid;
+        const adminDoc = await adminDb.collection("users").doc(adminUid).get();
+        if (adminDoc.data()?.role !== "admin") throw new Error("Unauthorized");
+
+        const adminName = adminDoc.data()?.name || "Admin";
+        const reqRef = adminDb.collection("leaveRequests").doc(requestId);
+
+        await adminDb.runTransaction(async (tx) => {
+            const reqSnap = await tx.get(reqRef);
+            if (!reqSnap.exists) throw new Error("Leave request not found.");
+            const req = reqSnap.data()!;
+
+            if (req.status !== "Pending") throw new Error("This request has already been reviewed.");
+
+            const now = new Date();
+
+            if (decision === "Rejected") {
+                tx.update(reqRef, {
+                    status: "Rejected",
+                    approvedLeaveType: null,
+                    reviewedAt: Timestamp.fromDate(now),
+                    reviewedBy: adminName,
+                });
+                return;
+            }
+
+            // For approval: determine the payroll cycle from the leave date
+            const leaveDate = req.leaveDate as string;
+            const leaveDateObj = new Date(leaveDate + "T00:00:00+05:30");
+            const cycle = getPayrollCycle(leaveDateObj);
+
+            // Count already-approved PL and WFH for this employee in this cycle
+            const approvedSnap = await adminDb.collection("leaveRequests")
+                .where("uid", "==", req.uid)
+                .where("status", "==", "Approved")
+                .where("leaveDate", ">=", cycle.start)
+                .where("leaveDate", "<=", cycle.end)
+                .get();
+
+            let approvedPL = 0;
+            let approvedWFH = 0;
+            approvedSnap.forEach((doc) => {
+                const t = doc.data().approvedLeaveType;
+                if (t === "Paid Leave") approvedPL++;
+                if (t === "WFH") approvedWFH++;
+            });
+
+            let approvedLeaveType = req.requestedLeaveType as string;
+            let conversionNote: string | null = null;
+
+            if (req.requestedLeaveType === "Paid Leave" && approvedPL >= 1) {
+                approvedLeaveType = "LWP";
+                conversionNote = `Converted to LWP: employee has already used ${approvedPL} Paid Leave(s) this cycle (limit: 1).`;
+            } else if (req.requestedLeaveType === "WFH" && approvedWFH >= 1) {
+                approvedLeaveType = "LWP";
+                conversionNote = `Converted to LWP: employee has already used ${approvedWFH} WFH(s) this cycle (limit: 1).`;
+            } else if (req.requestedLeaveType === "Leave") {
+                // Plain "Leave" always becomes LWP
+                approvedLeaveType = "LWP";
+            }
+
+            tx.update(reqRef, {
+                status: "Approved",
+                approvedLeaveType,
+                conversionNote,
+                reviewedAt: Timestamp.fromDate(now),
+                reviewedBy: adminName,
+            });
+        });
+
+        return { success: true, message: `Leave request ${decision}.` };
+    } catch (error: any) {
+        console.error("Review Leave Error:", error);
         return { success: false, error: error.message };
     }
 }

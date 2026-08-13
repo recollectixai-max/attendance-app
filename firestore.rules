@@ -23,5 +23,26 @@ service cloud.firestore {
       allow read: if request.auth != null && (resource.data.uid == request.auth.uid || isAdmin());
       allow write: if false; 
     }
+
+    // Holidays Collection
+    // All authenticated users can read holidays (needed for dashboard display).
+    // Writes only via Admin SDK (server actions).
+    match /holidays/{holidayId} {
+      allow read: if request.auth != null;
+      allow write: if false;
+    }
+
+    // Leave Requests Collection
+    // Employees can read their own leave requests.
+    // Employees can create new leave requests (uid must match their own).
+    // Admins can read ALL leave requests.
+    // Updates only via Admin SDK (server actions) — no client-side updates.
+    match /leaveRequests/{reqId} {
+      allow read: if request.auth != null &&
+        (resource.data.uid == request.auth.uid || isAdmin());
+      allow create: if request.auth != null &&
+        request.resource.data.uid == request.auth.uid;
+      allow update, delete: if false;
+    }
   }
 }

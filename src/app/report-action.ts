@@ -183,7 +183,7 @@ export async function generateMonthlyReport(year?: number, month?: number, targe
                 }
 
                 if (bgColor) {
-                    row.eachCell((cell) => {
+                    row.eachCell((cell: any) => {
                         cell.fill = {
                             type: 'pattern',
                             pattern: 'solid',
@@ -213,6 +213,206 @@ export async function generateMonthlyReport(year?: number, month?: number, targe
 
     } catch (e: any) {
         console.error("Export Error:", e);
+        return { success: false, error: e.message };
+    }
+}
+
+// ─── Salary Report ────────────────────────────────────────────────────────────
+
+export interface EmployeeSalaryRow {
+    uid: string;
+    name: string;
+    monthlySalary: number;
+    payrollPeriod: string;
+    presentDays: number;
+    sundays: number;
+    holidays: number;
+    paidLeave: number;
+    wfh: number;
+    halfDays: number;
+    lwp: number;
+    totalDays: number;
+    dailySalary: number;
+    deduction: number;
+    finalSalary: number;
+}
+
+/**
+ * Calculates the salary report for a payroll cycle (21st→20th).
+ * month is 0-indexed end month. e.g. month=7 (Aug) => 21 Jul → 20 Aug.
+ */
+export async function getSalaryReport(
+    year?: number,
+    month?: number,
+    targetUid?: string
+): Promise<{ success: boolean; data?: EmployeeSalaryRow[]; cycleLabel?: string; error?: string }> {
+    try {
+        const now = new Date();
+        const targetYear = year ?? now.getFullYear();
+        const targetMonth = month !== undefined ? month : now.getMonth(); // 0-indexed
+
+        // Cycle: 21 of (targetMonth-1) → 20 of targetMonth
+        const startDate = new Date(targetYear, targetMonth - 1, 21);
+        const endDate = new Date(targetYear, targetMonth, 20);
+        const startStr = format(startDate, "yyyy-MM-dd");
+        const endStr = format(endDate, "yyyy-MM-dd");
+
+        // Total calendar days in cycle
+        const diffMs = endDate.getTime() - startDate.getTime();
+        const totalDays = Math.round(diffMs / 86400000) + 1;
+
+        const cycleLabel = `${format(startDate, "dd MMM yyyy")} – ${format(endDate, "dd MMM yyyy")}`;
+
+        // Build array of all dates in cycle
+        type DayEntry = { dateStr: string; isSunday: boolean; dayName: string; dateObj: Date };
+        const days: DayEntry[] = [];
+        let cur = new Date(startDate);
+        while (cur <= endDate) {
+            days.push({
+                dateStr: format(cur, "yyyy-MM-dd"),
+                isSunday: cur.getDay() === 0,
+                dayName: format(cur, "EEE"),
+                dateObj: new Date(cur),
+            });
+            cur.setDate(cur.getDate() + 1);
+        }
+
+        // Fetch holidays
+        const holidaysSnap = await adminDb.collection("holidays")
+            .where("date", ">=", startStr)
+            .where("date", "<=", endStr)
+            .get();
+        const holidayMap: Record<string, { name: string; type: string }> = {};
+        holidaysSnap.forEach(doc => { holidayMap[doc.id] = doc.data() as any; });
+
+        // Build effective paid-holiday set (Sundays + custom holidays, excluding force-working days)
+        const paidHolidayDates = new Set<string>();
+        days.forEach(day => {
+            let isHol = day.isSunday;
+            if (day.dayName === "Sat") {
+                const weekNum = Math.ceil(day.dateObj.getDate() / 7);
+                if (weekNum === 2 || weekNum === 4) isHol = true;
+            }
+            if (holidayMap[day.dateStr]) {
+                isHol = holidayMap[day.dateStr].type !== "working";
+            }
+            if (isHol) paidHolidayDates.add(day.dateStr);
+        });
+
+        // Fetch users
+        let users: { uid: string; name: string; monthlySalary: number }[] = [];
+        if (targetUid) {
+            const doc = await adminDb.collection("users").doc(targetUid).get();
+            if (doc.exists) {
+                const d = doc.data()!;
+                users.push({ uid: doc.id, name: d.name || "Employee", monthlySalary: d.monthlySalary || 0 });
+            }
+        } else {
+            const snap = await adminDb.collection("users").orderBy("name").get();
+            users = snap.docs.map(doc => ({
+                uid: doc.id,
+                name: doc.data().name || "Unknown",
+                monthlySalary: doc.data().monthlySalary || 0,
+            }));
+        }
+
+        const result: EmployeeSalaryRow[] = [];
+
+        for (const user of users) {
+            // Fetch attendance for this user in the cycle
+            const attRefs = days.map(d => adminDb.collection("attendance").doc(`${user.uid}_${d.dateStr}`));
+            const attSnaps = await adminDb.getAll(...attRefs);
+            const attMap: Record<string, any> = {};
+            attSnaps.forEach((snap, i) => {
+                if (snap.exists) attMap[days[i].dateStr] = snap.data();
+            });
+
+            // Fetch approved leave requests for this user in the cycle
+            const leaveSnap = await adminDb.collection("leaveRequests")
+                .where("uid", "==", user.uid)
+                .where("status", "==", "Approved")
+                .where("leaveDate", ">=", startStr)
+                .where("leaveDate", "<=", endStr)
+                .get();
+
+            const leaveMap: Record<string, string> = {}; // date → approvedLeaveType
+            leaveSnap.forEach(doc => {
+                const d = doc.data();
+                leaveMap[d.leaveDate] = d.approvedLeaveType;
+            });
+
+            let presentDays = 0;
+            let sundayCount = 0;
+            let holidayCount = 0;
+            let paidLeaveCount = 0;
+            let wfhCount = 0;
+            let halfDayCount = 0;
+            let lwpCount = 0;
+
+            days.forEach(day => {
+                const isHoliday = paidHolidayDates.has(day.dateStr);
+                const isSundayDay = day.isSunday;
+                const att = attMap[day.dateStr];
+                const leaveType = leaveMap[day.dateStr];
+
+                // Sundays (not overridden by a custom holiday entry)
+                if (isSundayDay && !holidayMap[day.dateStr]) {
+                    sundayCount++;
+                    return;
+                }
+                // Holidays (not force-working)
+                if (isHoliday && !isSundayDay) {
+                    holidayCount++;
+                    // If they punched in on a holiday, also count as present
+                    if (att && att.status === "Present") presentDays++;
+                    return;
+                }
+
+                // Working day — check approved leave first
+                if (leaveType) {
+                    if (leaveType === "Paid Leave") paidLeaveCount++;
+                    else if (leaveType === "WFH") wfhCount++;
+                    else if (leaveType === "LWP") lwpCount++;
+                    return;
+                }
+
+                // No leave — check attendance
+                if (att) {
+                    if (att.status === "Present" || att.status === "Working") presentDays++;
+                    else if (att.status === "Half Day") halfDayCount++;
+                    else lwpCount++; // Absent or any other status
+                } else {
+                    // No attendance, no approved leave → LWP
+                    lwpCount++;
+                }
+            });
+
+            const dailySalary = totalDays > 0 ? user.monthlySalary / totalDays : 0;
+            const deduction = lwpCount * dailySalary + halfDayCount * 0.5 * dailySalary;
+            const finalSalary = Math.max(0, user.monthlySalary - deduction);
+
+            result.push({
+                uid: user.uid,
+                name: user.name,
+                monthlySalary: user.monthlySalary,
+                payrollPeriod: cycleLabel,
+                presentDays,
+                sundays: sundayCount,
+                holidays: holidayCount,
+                paidLeave: paidLeaveCount,
+                wfh: wfhCount,
+                halfDays: halfDayCount,
+                lwp: lwpCount,
+                totalDays,
+                dailySalary: Math.round(dailySalary * 100) / 100,
+                deduction: Math.round(deduction * 100) / 100,
+                finalSalary: Math.round(finalSalary * 100) / 100,
+            });
+        }
+
+        return { success: true, data: result, cycleLabel };
+    } catch (e: any) {
+        console.error("Salary Report Error:", e);
         return { success: false, error: e.message };
     }
 }

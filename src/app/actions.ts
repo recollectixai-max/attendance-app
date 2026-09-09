@@ -44,8 +44,8 @@ export async function punchIn(idToken: string, lat: number, lng: number) {
         const currentGracePeriod = isRegularShift ? 15 : 0; // Only 10:00 AM gets 10 mins grace. Others 0.
 
         let shiftDurationHours = 9;
-        if (startHour === 13) {
-            shiftDurationHours = 6; // 1:00 PM - 7:30 PM (6.5 Hours)
+        if (startHour === 12) {
+            shiftDurationHours = 7; // 1:00 PM - 7:30 PM (6.5 Hours)
         } else if (startHour === 10 && startMin === 30) {
             shiftDurationHours = 9; // 10:30 - 7:30 (9 Hours)
         }
@@ -179,7 +179,7 @@ export async function punchOut(idToken: string, lat: number, lng: number, forceH
         // Determine Shift Duration (try to respect shiftStart if stored, else default 9h)
         let shiftDurationHours = 9;
         const shiftStart = data?.shiftStart || "10:00";
-        if (shiftStart.startsWith("13")) shiftDurationHours = 6;
+        if (shiftStart.startsWith("12")) shiftDurationHours = 7;
 
         // Determine Shift Config (Start Hour/Min)
         let startHour = 10;
@@ -323,7 +323,7 @@ export async function updateAttendanceRecord(idToken: string, recordId: string, 
 
         // Re-calcaulte duration locally for update
         let shiftDurationHours = 9;
-        if (startHour === 13) shiftDurationHours = 6;
+        if (startHour === 12) shiftDurationHours = 7;
 
         // Recalculate Late and Required Out based on (new or old) Punch In
         const officeStartStr = `${dateStr} ${String(startHour).padStart(2, '0')}:${String(startMin).padStart(2, '0')}:00`;

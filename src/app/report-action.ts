@@ -71,13 +71,26 @@ export async function generateMonthlyReport(year?: number, month?: number, targe
                 { header: "Late (min)", key: "late", width: 10 },
                 { header: "Overtime (min)", key: "ot", width: 15 },
                 { header: "Status", key: "status", width: 20 },
+                { header: "Leave", key: "leave", width: 15 },
             ];
 
             const refs = days.map(d => adminDb.collection("attendance").doc(`${user.uid}_${d.dateStr}`));
             const snaps = await adminDb.getAll(...refs);
+            const leaveSnap = await adminDb.collection("leaveRequests")
+                .where("uid", "==", user.uid)
+                .where("status", "==", "Approved")
+                .where("leaveDate", ">=", holidaysStart)
+                .where("leaveDate", "<=", holidaysEnd)
+                .get();
+            const leaveMap: Record<string, string> = {};
+            leaveSnap.forEach(doc => {
+                const data = doc.data();
+                leaveMap[data.leaveDate] = data.approvedLeaveType;
+            });
 
             days.forEach((day, index) => {
                 const doc = snaps[index];
+                const leaveType = leaveMap[day.dateStr];
                 const rowData: any = {
                     date: day.dateStr,
                     day: day.dayName,
@@ -85,13 +98,16 @@ export async function generateMonthlyReport(year?: number, month?: number, targe
                     out: "-",
                     late: 0,
                     ot: 0,
-                    status: ""
+                    status: "",
+                    leave: leaveType || "-"
                 };
 
                 let isYellow = false; // Holiday/Sunday
                 let isRed = false;    // Absent
                 let isOrange = false; // Half Day
                 let isGreen = false;  // Overtime
+                let isBlue = false;   // Paid Leave
+                let isPurple = false; // WFH
 
                 // 1. Determine Day Type
                 let isHoliday = day.isSunday; // Sunday default
@@ -158,6 +174,12 @@ export async function generateMonthlyReport(year?: number, month?: number, targe
                     // No Record
                     if (isHoliday) {
                         isYellow = true;
+                    } else if (leaveType === "Paid Leave") {
+                        rowData.status = leaveType;
+                        isBlue = true;
+                    } else if (leaveType === "WFH") {
+                        rowData.status = leaveType;
+                        isPurple = true;
                     } else {
                         isRed = true; // Absent on Working Day
                     }
@@ -180,6 +202,12 @@ export async function generateMonthlyReport(year?: number, month?: number, targe
                     fontColor = '9C0006'; // Dark Red
                 } else if (isYellow) {
                     bgColor = 'FFFFFF00'; // Bright Yellow
+                } else if (isBlue) {
+                    bgColor = 'FFDDEBF7'; // Light Blue
+                    fontColor = 'FF1F4E78'; // Dark Blue
+                } else if (isPurple) {
+                    bgColor = 'FFE4DFEC'; // Light Purple
+                    fontColor = 'FF7030A0'; // Dark Purple
                 }
 
                 if (bgColor) {

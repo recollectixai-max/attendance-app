@@ -41,7 +41,7 @@ export async function punchIn(idToken: string, lat: number, lng: number) {
         }
 
         const isRegularShift = (startHour === 10 && startMin === 0);
-        const currentGracePeriod = isRegularShift ? 15 : 0; // Only 10:00 AM gets 10 mins grace. Others 0.
+        const currentGracePeriod = isRegularShift ? GRACE_PERIOD_MINUTES : 0;
 
         let shiftDurationHours = 9;
         if (startHour === 12) {
@@ -85,7 +85,7 @@ export async function punchIn(idToken: string, lat: number, lng: number) {
         let lateMinutes = 0;
         // Only calculate late if NOW > Grace End.
         if (now > graceEndUTC) {
-            const diffMs = now.getTime() - officeStartUTC.getTime();
+            const diffMs = now.getTime() - graceEndUTC.getTime();
             lateMinutes = Math.floor(diffMs / 60000);
         }
 
@@ -194,7 +194,7 @@ export async function punchOut(idToken: string, lat: number, lng: number, forceH
         }
 
         const isRegularShift = (startHour === 10 && startMin === 0);
-        const currentGracePeriod = isRegularShift ? 15 : 0;
+        const currentGracePeriod = isRegularShift ? GRACE_PERIOD_MINUTES : 0;
 
         // Reconstruct Standard Start Time UTC
         // todayStr is already defined in Scope (Step 3)
@@ -319,7 +319,7 @@ export async function updateAttendanceRecord(idToken: string, recordId: string, 
         }
 
         const isRegularShift = (startHour === 10 && startMin === 0);
-        const currentGracePeriod = isRegularShift ? 15 : 0;
+        const currentGracePeriod = isRegularShift ? GRACE_PERIOD_MINUTES : 0;
 
         // Re-calcaulte duration locally for update
         let shiftDurationHours = 9;
@@ -332,7 +332,7 @@ export async function updateAttendanceRecord(idToken: string, recordId: string, 
 
         let lateMinutes = 0;
         if (newPunchInDateUTC > graceEndUTC) {
-            const diffMs = newPunchInDateUTC.getTime() - officeStartUTC.getTime();
+            const diffMs = newPunchInDateUTC.getTime() - graceEndUTC.getTime();
             lateMinutes = Math.floor(diffMs / 60000);
         }
         // Status stays same if editing In Time, unless manually changed elsewhere?

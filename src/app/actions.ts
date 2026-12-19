@@ -25,7 +25,7 @@ export async function punchIn(idToken: string, lat: number, lng: number) {
         const shiftStart = userData?.shift || "10:00"; // Default 10:00 if not set
 
         // Assuming 9 hours working time for everyone for now or derive from shift.
-        // If 10:00 -> 19:00 (7 PM). If 10:30 -> 19:30 (7:30 PM).
+        // If 10:00 -> 19:00 (9 PM). If 10:30 -> 19:30 (9:30 PM).
 
         // Determine Shift Config
         let startHour = 10;
@@ -44,10 +44,10 @@ export async function punchIn(idToken: string, lat: number, lng: number) {
         const currentGracePeriod = isRegularShift ? GRACE_PERIOD_MINUTES : 0;
 
         let shiftDurationHours = 9;
-        if (startHour === 12) {
-            shiftDurationHours = 7; // 1:00 PM - 7:30 PM (6.5 Hours)
+        if (startHour === 11) {
+            shiftDurationHours = 9; // 1:00 PM - 9:30 PM (6.5 Hours)
         } else if (startHour === 10 && startMin === 30) {
-            shiftDurationHours = 9; // 10:30 - 7:30 (9 Hours)
+            shiftDurationHours = 9; // 10:30 - 9:30 (9 Hours)
         }
 
         // 2. Validate Location
@@ -92,7 +92,7 @@ export async function punchIn(idToken: string, lat: number, lng: number) {
         // Calculate Required Punch Out
         // NEW LOGIC (Feb 2026 update):
         // 1. If Early (Now < Start): Required = Actual + 9h.
-        // 2. If On Time/Grace (Start <= Now <= Grace): Required = Scheduled Start + 9h (e.g. 7 PM fixed).
+        // 2. If On Time/Grace (Start <= Now <= Grace): Required = Scheduled Start + 9h (e.g. 9 PM fixed).
         // 3. If Late (Now > Grace): Required = Actual + 9h.
 
         let requiredPunchOutUTC: Date;
@@ -179,7 +179,7 @@ export async function punchOut(idToken: string, lat: number, lng: number, forceH
         // Determine Shift Duration (try to respect shiftStart if stored, else default 9h)
         let shiftDurationHours = 9;
         const shiftStart = data?.shiftStart || "10:00";
-        if (shiftStart.startsWith("12")) shiftDurationHours = 7;
+        if (shiftStart.startsWith("11")) shiftDurationHours = 9;
 
         // Determine Shift Config (Start Hour/Min)
         let startHour = 10;
@@ -323,7 +323,7 @@ export async function updateAttendanceRecord(idToken: string, recordId: string, 
 
         // Re-calcaulte duration locally for update
         let shiftDurationHours = 9;
-        if (startHour === 12) shiftDurationHours = 7;
+        if (startHour === 11) shiftDurationHours = 9;
 
         // Recalculate Late and Required Out based on (new or old) Punch In
         const officeStartStr = `${dateStr} ${String(startHour).padStart(2, '0')}:${String(startMin).padStart(2, '0')}:00`;
